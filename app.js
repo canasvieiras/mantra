@@ -81,6 +81,13 @@ async function abre(p, k) {
   const z = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: de64(p.iv) }, await chave(k), de64(p.ct)));
   return JSON.parse(new TextDecoder().decode(await passa(z, new DecompressionStream('gzip'))));
 }
+/* link curto: 8 letras para a Bendita, 10 para o brechó. O código curto abre, com derivação lenta, a chave guardada em doc.k */
+const novoCodigo = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+async function deCodigo(c) {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(c), 'PBKDF2', false, ['deriveBits']);
+  return url64(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode('mantra-atelie-v1'), iterations: 1000000 }, k, 256)));
+}
+const atalho = async (chaveLonga, c) => fecha({ k: chaveLonga }, await deCodigo(c));
 /* código que a Bendita vê no recibo e envia para confirmar o recebimento */
 async function codigo(f, kB) {
   const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode([kB, f.id, f.total].join('|'))));
@@ -93,6 +100,8 @@ let tela = 'semana', reciboId = null, filtro = { q: '', et: 'abertos' };
 let estado = { sujo: false, msg: '', em: null };
 const vazio = () => ({ v: 1, config: { up: 1, pct: 50, prestador: 'Bendita Costura', doc: '', foneB: '', kB: novaChave() }, pedidos: [], fechamentos: [] });
 const token = () => guarda.ler('token');
+/* sem chave neste aparelho, o brechó só consulta; as atualizações são feitas pelo repositório */
+const edita = () => modo === 'm' && !!token();
 const agora = () => Date.now();
 
 const total = p => p.itens.reduce((s, i) => s + i.q * i.v, 0);
@@ -154,10 +163,11 @@ async function _sinc() {
       const { sha, doc } = await baixa(estado.sujo && !!token());
       let rem; try { rem = await abre(doc.m, kM); } catch { throw new Falha('Este link do brechó não vale mais. Use o link mais recente.'); }
       const v = versao;
-      S = S ? mescla(S, rem) : rem;
+      if (!token()) estado.sujo = false;
+      S = S && token() ? mescla(S, rem) : rem;
       grava();
       if (!estado.sujo || !token()) break;
-      const corpo = JSON.stringify({ v: 1, em: new Date().toISOString(), m: await fecha(S, kM), b: await fecha(visaoB(), S.config.kB) });
+      const corpo = JSON.stringify({ v: 1, em: new Date().toISOString(), k: S.config.k, m: await fecha(S, kM), b: await fecha(visaoB(), S.config.kB) });
       const r = await fetch(API, { method: 'PUT', headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token(), 'Content-Type': 'application/json' }, body: JSON.stringify({ message: 'Atualiza dados do ateliê', branch: RAMO, sha, content: b64(new TextEncoder().encode(corpo)) }) });
       if (r.ok) { if (versao === v) { estado.sujo = false; guarda.por('sujo', null); break; } continue; }
       if (r.status === 409 || r.status === 422) { await new Promise(z => setTimeout(z, 400 * (i + 1))); continue; }
@@ -185,17 +195,19 @@ function cabecalho(sx, valor, rotulo, resto, botoes) {
   return `<section class="destaque"><h1>${rotulo}</h1><strong class="pagar">${din(valor)}</strong><p class="data">Pagamento na ${nomeDia(sx)}, ${dm(diaPago(sx))}</p>${resto ? `<p class="resto">${resto}</p>` : ''}${botoes}</section>`;
 }
 function linhaM(p) {
-  const f = doPedido(p), abre = f ? `data-a="recibo" data-id="${f.id}"` : `data-a="editar" data-id="${p.id}"`;
+  const f = doPedido(p), ed = edita(), abre = f ? `data-a="recibo" data-id="${f.id}"` : `data-a="editar" data-id="${p.id}"`;
   return `<li class="${p.cancel ? 'cancelado' : ''}"><span class="num">${num4(p.num)}</span>
-  <div class="corpo"><button class="linkli" ${abre} aria-label="${f ? 'Ver recibo do' : 'Editar'} pedido ${num4(p.num)}, ${esc(p.cliente)}">${esc(p.cliente)}</button><p>${esc(resumo(p))}</p><p class="peq">${p.cancel ? 'Cancelado' : prazo(p)}${f ? `, pago no recibo ${num4(f.num)}` : ''}</p>${p.rev ? '<p class="conferir">Conferir dados</p>' : ''}</div>
-  <div class="valor"><b>${din(com(p))}</b>${p.cancel ? '' : `<select class="et" data-et="${p.id}" aria-label="Etapa do pedido ${num4(p.num)}">${ETAPAS.map((e, i) => `<option value="${i}" ${i === p.et ? 'selected' : ''}>${e}</option>`).join('')}</select>`}</div></li>`;
+  <div class="corpo">${f || ed ? `<button class="linkli" ${abre} aria-label="${f ? 'Ver recibo do' : 'Editar'} pedido ${num4(p.num)}, ${esc(p.cliente)}">${esc(p.cliente)}</button>` : `<h3>${esc(p.cliente)}</h3>`}<p>${esc(resumo(p))}</p><p class="peq">${p.cancel ? 'Cancelado' : prazo(p)}${f ? `, pago no recibo ${num4(f.num)}` : ''}</p>${p.rev ? `<p class="conferir">Conferir${ed ? ' dados' : ': ' + esc(p.rev)}</p>` : ''}</div>
+  <div class="valor"><b>${din(com(p))}</b>${p.cancel ? '' : !ed ? `<span class="peq">${ETAPAS[p.et]}</span>` : `<select class="et" data-et="${p.id}" aria-label="Etapa do pedido ${num4(p.num)}">${ETAPAS.map((e, i) => `<option value="${i}" ${i === p.et ? 'selected' : ''}>${e}</option>`).join('')}</select>`}</div></li>`;
 }
 function linhaB(p) {
   return `<li><span class="num">${num4(p.num)}</span><div class="corpo"><h3>${esc(resumo(p))}</h3><p>${esc(p.cliente)}</p>${p.obs ? `<p class="peq">${esc(p.obs)}</p>` : ''}<p class="peq">${prazo(p)}</p></div>
   <div class="valor"><b>${din(com(p))}</b><span class="peq">${ETAPAS[p.et]}</span></div></li>`;
 }
 const zap = (n, t) => `https://wa.me/${n || ''}?text=${encodeURIComponent(t)}`;
-const linkB = r => `${location.origin}${location.pathname}#b=${S.config.kB}${r ? '&r=' + r : ''}`;
+const base = () => `${location.origin}${location.pathname}#`;
+const linkB = n => base() + (S.config.cB ? S.config.cB + (n ? '/' + n : '') : 'b=' + S.config.kB);
+const linkM = () => base() + (S.config.cM || 'm=' + kM);
 
 /* ---------- telas do brechó ---------- */
 const TM = {
@@ -203,9 +215,9 @@ const TM = {
     const sx = sextaAtual(), l = abertos().filter(p => semanaDe(p) <= sx).sort((a, b) => a.num - b.num);
     const cap = l.reduce((s, p) => s + total(p), 0), c = l.reduce((s, p) => s + com(p), 0), atras = sx < hoje();
     const prox = abertos().filter(p => semanaDe(p) > sx);
-    return cabecalho(sx, c, (atras ? 'Em atraso para a ' : 'A pagar para a ') + esc(S.config.prestador), `${String(S.config.pct).replace('.', ',')}% de ${din(cap)} captados`, `<button class="bt cheio" data-a="fechar" ${l.length ? '' : 'disabled'}>Fechar a semana e pagar</button>`) +
+    return cabecalho(sx, c, (atras ? 'Em atraso para a ' : 'A pagar para a ') + esc(S.config.prestador), `${String(S.config.pct).replace('.', ',')}% de ${din(cap)} captados`, !edita() ? '' : `<button class="bt cheio" data-a="fechar" ${l.length ? '' : 'disabled'}>Fechar a semana e pagar</button>`) +
       `<div class="titulo"><h2>Pedidos da semana</h2><span class="peq">${dm(mais(sx, -6))} a ${dm(sx)}</span></div>` +
-      (l.length ? `<ul class="lista">${l.map(linhaM).join('')}</ul>` : `<div class="vazio"><p>Nenhum pedido nesta semana.</p><button class="bt" data-a="novo">Lançar pedido</button></div>`) +
+      (l.length ? `<ul class="lista">${l.map(linhaM).join('')}</ul>` : `<div class="vazio"><p>Nenhum pedido nesta semana.</p></div>`) +
       (prox.length ? `<p class="peq titulo">${prox.length === 1 ? '1 pedido entra' : prox.length + ' pedidos entram'} no pagamento seguinte. Veja em Pedidos.</p>` : '');
   },
   pedidos() {
@@ -220,7 +232,13 @@ const TM = {
   },
   ajustes() {
     const c = S.config, on = !!token();
-    return `<h1 class="tela">Ajustes</h1>    <section class="caixa"><h2>${on ? 'Aparelho conectado' : 'Conectar este aparelho'}</h2>
+    return `<h1 class="tela">${on ? 'Ajustes' : 'Links'}</h1><section class="caixa"><h2>Bendita Costura</h2><p>Vê os pedidos, as comissões e os recibos. Não vê telefones.</p><div class="grupo"><button class="bt cheio" data-a="linkb">Enviar por WhatsApp</button><button class="bt" data-a="copiab">Copiar link</button></div>
+    ${on ? '<button class="bt leve perigo" data-a="trocab">Trocar o link da Bendita</button>' : ''}</section>
+    <section class="caixa"><h2>Brechó</h2><p>Mostra tudo. Envie só para quem trabalha no Mantra.</p><div><button class="bt" data-a="copiam">Copiar link</button></div></section>
+    ${on ? `<form class="caixa" data-f="config"><h2>Comissão e dados do recibo</h2><div class="duas"><label>Comissão (%)<input name="pct" inputmode="decimal" value="${esc(String(c.pct).replace('.', ','))}" required></label><label>WhatsApp da Bendita<input name="foneB" inputmode="tel" value="${esc(c.foneB)}" placeholder="(48) 90000-0000"></label></div>
+    <label>Nome no recibo<input name="prestador" value="${esc(c.prestador)}" required></label><label>CNPJ ou CPF da Bendita<input name="doc" value="${esc(c.doc)}"></label>
+    <p class="peq">Mudar a comissão vale só para os próximos pedidos.</p><div><button class="bt cheio">Salvar ajustes</button></div></form>` : ''}
+    ${on ? '' : '<details><summary>Lançar direto por este aparelho</summary>'}<section class="caixa"><h2>${on ? 'Aparelho conectado' : 'Conectar este aparelho'}</h2>
     ${on ? `<p>Tudo o que você lança aqui é gravado e aparece para a Bendita.${estado.em ? ' Última atualização às ' + estado.em.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + '.' : ''}</p><div class="grupo"><button class="bt" data-a="sinc">Atualizar agora</button><button class="bt leve" data-a="descon">Desconectar</button></div>`
       : `<p>Uma vez por aparelho. A chave autoriza a gravação e fica guardada só aqui.</p>
     <ol><li>Abra <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Nova chave no GitHub</a>, com a conta canasvieiras.</li>
@@ -228,13 +246,7 @@ const TM = {
     <li>Em “Repository access”, marque “Only select repositories” e escolha mantra.</li>
     <li>Em “Permissions”, adicione “Contents” e mude para “Read and write”.</li>
     <li>Gere a chave, copie e cole aqui.</li></ol>
-    <form data-f="token"><label>Chave do GitHub<input name="t" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" required></label><p class="erro" id="etok"></p><button class="bt cheio">Conectar</button></form>`}</section>
-    <section class="caixa"><h2>Links de acesso</h2><p>A Bendita só consulta: vê a produção, as comissões e os recibos, sem o telefone das clientes. O link do brechó mostra tudo, então envie só para quem trabalha no Mantra.</p>
-    <div class="grupo"><button class="bt" data-a="linkb">Enviar link da Bendita</button><button class="bt" data-a="copiab">Copiar link da Bendita</button><button class="bt" data-a="copiam">Copiar link do brechó</button></div>
-    <button class="bt leve perigo" data-a="trocab">Trocar o link da Bendita</button></section>
-    <form class="caixa" data-f="config"><h2>Comissão e dados do recibo</h2><div class="duas"><label>Comissão (%)<input name="pct" inputmode="decimal" value="${esc(String(c.pct).replace('.', ','))}" required></label><label>WhatsApp da Bendita<input name="foneB" inputmode="tel" value="${esc(c.foneB)}" placeholder="(48) 90000-0000"></label></div>
-    <label>Nome no recibo<input name="prestador" value="${esc(c.prestador)}" required></label><label>CNPJ ou CPF da Bendita<input name="doc" value="${esc(c.doc)}"></label>
-    <p class="peq">Mudar a comissão vale só para os próximos pedidos.</p><div><button class="bt cheio">Salvar ajustes</button></div></form>`;
+    <form data-f="token"><label>Chave do GitHub<input name="t" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" required></label><p class="erro" id="etok"></p><button class="bt cheio">Conectar</button></form>`}</section>${on ? '' : '</details>'}`;
   }
 };
 function listaRecibos(fs, vaz) {
@@ -263,7 +275,7 @@ const TB = {
 
 /* ---------- recibo ---------- */
 function telaRecibo() {
-  const X = modo === 'm' ? S : V, f = X.fechamentos.find(x => x.id === reciboId);
+  const X = modo === 'm' ? S : V, f = X.fechamentos.find(x => x.id === reciboId || String(x.num) === reciboId);
   if (!f) return `<div class="vazio"><p>Este recibo ainda não chegou neste aparelho.</p><button class="bt" data-a="sinc">Atualizar</button></div>`;
   const bruto = f.itens.reduce((s, i) => s + i.valor, 0);
   return `<div class="grupo semimp"><button class="bt leve" data-a="tela" data-t="recibos">Voltar aos recibos</button></div>
@@ -274,8 +286,8 @@ function telaRecibo() {
   ${f.ajuste ? `<tr><td></td><td>Ajuste: ${esc(f.motivo)}</td><td class="v bruto"></td><td class="v">${din(f.ajuste)}</td></tr>` : ''}</tbody><tfoot><tr><td colspan="2">Total</td><td class="v bruto">${din(bruto)}</td><td class="v">${din(f.total)}</td></tr></tfoot></table>
   <div class="fim"><div>${f.cancel ? `<h3>Recibo cancelado</h3><p>${esc(f.cancel.motivo)}</p>` : `<h3>${check}Pago</h3>`}<p>${extensoData(f.data)}, ${esc(f.forma)}</p>${f.ref ? `<p class="peq">Comprovante: ${esc(f.ref)}</p>` : ''}</div>
   <div><h3>${f.conf && !f.cancel ? check : ''}Confirmação</h3>${f.conf ? `<p><b>Recebimento confirmado</b> em ${extensoData(f.conf.em)}</p><p class="peq">Código ${esc(f.conf.cod)}</p>` : `<p>Aguardando a ${esc(f.prestador)} confirmar.</p>`}</div></div><p class="contato">Rua Elesbão Pinto da Luz, 254 · Jardim Atlântico · Florianópolis/SC<br>WhatsApp <span class="nq">(48) 98862-2944</span></p></article>
-  <div class="grupo semimp">${f.cancel ? '' : modo === 'm' ? `<a class="bt cheio" target="_blank" rel="noopener" href="${zap(foneZap(S.config.foneB), `Oi, ${S.config.prestador}! Tudo bem? 💚\nO pagamento da semana de ${dm(f.de)} a ${dm(f.ate)} foi feito: ${din(f.total)}.\nAqui está o recibo ${num4(f.num)}. É só abrir e confirmar que recebeu:\n${linkB(f.id)}\n\nCom carinho, Ravena`)}">Enviar recibo por WhatsApp</a>${f.conf ? '' : '<button class="bt" data-a="confirmar">Registrar confirmação</button>'}` : f.conf ? '' : '<a class="bt cheio" id="confB" target="_blank" rel="noopener">Confirmar que recebi</a>'}
-  <button class="bt" data-a="imprimir">Imprimir ou salvar PDF</button>${modo === 'm' && !f.cancel ? '<button class="bt leve perigo" data-a="cancelarec">Cancelar recibo</button>' : ''}</div>
+  <div class="grupo semimp">${f.cancel ? '' : modo === 'm' ? `<a class="bt cheio" target="_blank" rel="noopener" href="${zap(foneZap(S.config.foneB), `Oi, ${S.config.prestador}! Tudo bem? 💚\nO pagamento da semana de ${dm(f.de)} a ${dm(f.ate)} foi feito: ${din(f.total)}.\nAqui está o recibo ${num4(f.num)}. É só abrir e confirmar que recebeu:\n${linkB(f.num)}\n\nCom carinho, Ravena`)}">Enviar recibo por WhatsApp</a>${f.conf || !edita() ? '' : '<button class="bt" data-a="confirmar">Registrar confirmação</button>'}` : f.conf ? '' : '<a class="bt cheio" id="confB" target="_blank" rel="noopener">Confirmar que recebi</a>'}
+  <button class="bt" data-a="imprimir">Imprimir ou salvar PDF</button>${edita() && !f.cancel ? '<button class="bt leve perigo" data-a="cancelarec">Cancelar recibo</button>' : ''}</div>
   ${modo === 'b' && !f.conf && !f.cancel ? '<p class="peq titulo semimp">A confirmação abre o WhatsApp com uma mensagem pronta para o Mantra. É só enviar.</p>' : ''}`;
 }
 const foneZap = t => { const n = String(t || '').replace(/\D/g, ''); return n.length < 10 ? '' : n.length <= 11 ? '55' + n : n; };
@@ -289,10 +301,9 @@ function desenha() {
     app.innerHTML = `<div class="porta">${logo()}${!modo ? '<h1 class="tela">Entre pelo seu link</h1>' + '<p>O acesso é pelo link completo que você recebeu do Mantra. Se ele não abrir, peça um novo.</p>' : estado.msg ? `<h1 class="tela">Não abriu</h1><p>${esc(estado.msg)}</p><button class="bt cheio" data-a="sinc">Tentar de novo</button>` : '<p>Abrindo…</p>'}</div>`;
     return;
   }
-  const semTok = modo === 'm' && !token();
   $('#barra').innerHTML = estado.msg ? `<div class="faixa"><span>${esc(estado.msg)}</span><button class="bt" data-a="sinc">Tentar de novo</button></div>`
-    : semTok && tela !== 'ajustes' ? `<div class="faixa"><span>${estado.sujo ? 'Suas mudanças estão só neste aparelho.' : 'Falta conectar este aparelho para gravar.'}</span><button class="bt" data-a="tela" data-t="ajustes">Conectar</button></div>` : '';
-  const abas = modo === 'm' ? [['semana', 'Semana'], ['pedidos', 'Pedidos'], ['+', 'Novo'], ['recibos', 'Recibos'], ['ajustes', 'Ajustes']] : [['semana', 'Pedidos'], ['recibos', 'Recibos']];
+    : '';
+  const abas = modo === 'm' ? [['semana', 'Semana'], ['pedidos', 'Pedidos'], ...(edita() ? [['+', 'Novo']] : []), ['recibos', 'Recibos'], ['ajustes', edita() ? 'Ajustes' : 'Links']] : [['semana', 'Pedidos'], ['recibos', 'Recibos']];
   $('#nav').innerHTML = abas.map(([k, r]) => k === '+' ? `<button class="novo" data-a="novo" aria-label="Novo pedido">${r}</button>` : `<button data-a="tela" data-t="${k}" ${tela === k || (tela === 'recibo' && k === 'recibos') ? 'aria-current="page"' : ''}>${r}</button>`).join('');
   /* não apaga o que a pessoa está digitando quando chega uma atualização */
   const at = document.activeElement;
@@ -300,7 +311,7 @@ function desenha() {
   app.innerHTML = tela === 'recibo' ? telaRecibo() : logo('menor') + (modo === 'm' ? TM : TB)[tela]();
   if (tela === 'pedidos') { $('#fet').value = filtro.et; resultados(); }
   if (modo === 'b' && tela === 'recibo') {
-    const a = $('#confB'), f = V.fechamentos.find(x => x.id === reciboId);
+    const a = $('#confB'), f = V.fechamentos.find(x => x.id === reciboId || String(x.num) === reciboId);
     if (a) codigo(f, kB).then(c => { a.href = zap('5548988622944', `Confirmo que recebi ${din(f.total)} do Mantra, recibo ${num4(f.num)}, semana de ${dm(f.de)} a ${dm(f.ate)}. Código de confirmação: ${c}`); });
   }
 }
@@ -367,6 +378,10 @@ async function formFechar() {
 }
 const lerFech = () => { const d = new FormData(dlg.querySelector('form')), ids = d.getAll('p'), l = S.pedidos.filter(p => ids.includes(p.id)).sort((a, b) => a.num - b.num), aj = +d.get('aj') * Math.abs(cent(d.get('ajv'))); return { d, l, aj, tot: l.reduce((s, p) => s + com(p), 0) + aj }; };
 function somaFech() { const f = dlg.querySelector('form'); if (f?.dataset.f !== 'fechar') return; const { d, tot } = lerFech(); dlg.querySelectorAll('[data-aj]').forEach(x => x.classList.toggle('oculto', d.get('aj') === '0')); $('#sfec').textContent = din(tot); }
+function criaRecibo({ sx, l, aj = 0, motivo = '', data, forma, ref = '' }) {
+  return { id: uid(), num: Math.max(0, ...S.fechamentos.map(x => x.num)) + 1, de: mais(sx, -6), ate: sx, prestador: S.config.prestador, doc: S.config.doc,
+    itens: l.map(p => ({ id: p.id, num: p.num, cliente: curto(p.cliente), desc: resumo(p), emissao: p.emissao, valor: total(p), com: com(p) })), ajuste: aj, motivo: aj ? motivo : '', total: l.reduce((t, p) => t + com(p), 0) + aj, data, forma, ref, conf: null, cancel: null, up: agora() };
+}
 function salvaFech(f) {
   const { d, l, aj, tot } = lerFech(), e = m => { $('#efec').textContent = m; };
   if (!l.length) return e('Marque pelo menos um pedido.');
@@ -375,8 +390,7 @@ function salvaFech(f) {
   if (tot <= 0) return e('O total precisa ser maior que zero.');
   if (!d.get('data')) return e('Informe a data do pagamento.');
   if (d.get('data') > hoje()) return e('A data do pagamento está no futuro. Registre quando o pagamento for feito.');
-  const sx = f.dataset.sx, r = { id: uid(), num: Math.max(0, ...S.fechamentos.map(x => x.num)) + 1, de: mais(sx, -6), ate: sx, prestador: S.config.prestador, doc: S.config.doc,
-    itens: l.map(p => ({ id: p.id, num: p.num, cliente: curto(p.cliente), desc: resumo(p), emissao: p.emissao, valor: total(p), com: com(p) })), ajuste: aj, motivo: aj ? d.get('motivo').trim() : '', total: tot, data: d.get('data'), forma: d.get('forma'), ref: d.get('ref').trim(), conf: null, cancel: null, up: agora() };
+  const r = criaRecibo({ sx: f.dataset.sx, l, aj, motivo: d.get('motivo').trim(), data: d.get('data'), forma: d.get('forma'), ref: d.get('ref').trim() });
   S.fechamentos.push(r); dlg.close(); tela = 'recibo'; reciboId = r.id; scrollTo(0, 0); mudou(`Recibo ${num4(r.num)} emitido.`);
 }
 const pergunta = (t, p, bt, f, campo = '') => abreDlg(`<form data-f="${f}"><h2>${t}</h2><p>${p}</p>${campo}<p class="erro" id="eper" role="alert"></p><div class="rod"><button type="button" class="bt" data-a="fechadlg">Voltar</button><button class="bt cheio">${bt}</button></div></form>`);
@@ -395,8 +409,8 @@ const A = {
   fechar: async b => { b.disabled = true; await formFechar(); b.disabled = false; }, imprimir: () => print(), csv,
   sinc: async () => { estado.msg = ''; if (await sincroniza()) avisa('Tudo atualizado.'); },
   linkb: () => open(zap(foneZap(S.config.foneB), `Oi, ${S.config.prestador}! Tudo bem? 💚\nNeste link você acompanha os pedidos em produção, as suas comissões e os recibos:\n${linkB()}\n\nCom carinho, Ravena`), '_blank', 'noopener'),
-  copiab: () => copia(linkB(), 'Link da Bendita copiado.'), copiam: () => copia(`${location.origin}${location.pathname}#m=${kM}`, 'Link do brechó copiado.'),
-  descon: () => { guarda.por('token', null); desenha(); avisa('Aparelho desconectado.'); },
+  copiab: () => copia(linkB(), 'Link da Bendita copiado.'), copiam: () => copia(linkM(), 'Link do brechó copiado.'),
+  descon: () => { if (estado.sujo) return avisa('Há mudanças ainda não gravadas. Atualize antes de desconectar.'); guarda.por('token', null); desenha(); avisa('Aparelho desconectado.'); },
   trocab: () => pergunta('Trocar o link da Bendita?', 'O link atual para de receber atualizações. Você vai precisar enviar o novo.', 'Trocar link', 'trocab'),
   confirmar: () => pergunta('Registrar confirmação', 'Digite o código de 6 letras e números que a Bendita enviou pelo WhatsApp.', 'Registrar', 'confirmar', '<label>Código<input name="cod" autocomplete="off" autocapitalize="characters" maxlength="8" required></label>'),
   cancelarec: () => pergunta('Cancelar este recibo?', 'Os pedidos voltam para a lista a pagar. O recibo cancelado continua no histórico, com o motivo.', 'Cancelar recibo', 'cancelarec', '<label>Motivo<input name="motivo" required></label>'),
@@ -415,13 +429,13 @@ const F = {
     const pct = parseFloat(f.pct.value.replace(',', '.')); if (!(pct >= 0 && pct <= 100)) return avisa('A comissão precisa ficar entre 0 e 100%.');
     S.config = { ...S.config, pct, foneB: f.foneB.value.trim(), prestador: f.prestador.value.trim() || 'Bendita Costura', doc: f.doc.value.trim(), up: agora() }; document.activeElement?.blur(); mudou('Ajustes salvos.');
   },
-  trocab() { S.config = { ...S.config, kB: novaChave(), up: agora() }; dlg.close(); mudou('Link trocado. Envie o novo para a Bendita.'); },
+  async trocab() { const nova = novaChave(), cB = novoCodigo(8); S.config = { ...S.config, kB: nova, cB, k: { ...S.config.k, b: await atalho(nova, cB) }, up: agora() }; dlg.close(); mudou('Link trocado. Envie o novo para a Bendita.'); },
   async confirmar(f) {
-    const r = S.fechamentos.find(x => x.id === reciboId), c = f.cod.value.trim().toUpperCase();
+    const r = S.fechamentos.find(x => x.id === reciboId || String(x.num) === reciboId), c = f.cod.value.trim().toUpperCase();
     if (c !== await codigo(r, S.config.kB)) { $('#eper').textContent = 'Este código não é o deste recibo. Confira a mensagem da Bendita.'; return; }
     r.conf = { em: hoje(), cod: c }; r.up = agora(); dlg.close(); mudou('Recebimento confirmado.');
   },
-  cancelarec(f) { const r = S.fechamentos.find(x => x.id === reciboId); r.cancel = { em: hoje(), motivo: f.motivo.value.trim() }; r.up = agora(); dlg.close(); mudou('Recibo cancelado. Os pedidos voltaram para a lista a pagar.'); }
+  cancelarec(f) { const r = S.fechamentos.find(x => x.id === reciboId || String(x.num) === reciboId); r.cancel = { em: hoje(), motivo: f.motivo.value.trim() }; r.up = agora(); dlg.close(); mudou('Recibo cancelado. Os pedidos voltaram para a lista a pagar.'); }
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) A[b.dataset.a](b); });
 document.addEventListener('submit', e => { e.preventDefault(); F[e.target.dataset.f]?.(e.target); });
@@ -431,18 +445,28 @@ document.addEventListener('change', e => {
   else if (e.target.dataset.et) { const p = S.pedidos.find(x => x.id === e.target.dataset.et); p.et = +e.target.value; p.up = agora(); mudou(`Pedido ${num4(p.num)}: ${ETAPAS[p.et].toLowerCase()}.`); }
 });
 addEventListener('hashchange', () => location.reload());
-addEventListener('online', () => modo && sincroniza());
-document.addEventListener('visibilitychange', () => { if (!document.hidden && modo) sincroniza(); });
-setInterval(() => { if (!document.hidden && modo && !dlg.open) sincroniza(); }, 150000);
+addEventListener('online', () => (kM || kB) && modo && sincroniza());
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (kM || kB) && modo) sincroniza(); });
+setInterval(() => { if (!document.hidden && (kM || kB) && modo && !dlg.open) sincroniza(); }, 150000);
 
 /* ---------- início ---------- */
-(function inicia() {
-  const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get('m')) { if (guarda.ler('m') !== h.get('m')) { guarda.por('dados', null); guarda.por('sujo', null); } guarda.por('m', h.get('m')); guarda.por('modo', 'm'); }
-  else if (h.get('b')) { if (guarda.ler('b') !== h.get('b')) guarda.por('cacheB', null); guarda.por('b', h.get('b')); guarda.por('modo', 'b'); }
-  modo = h.get('m') ? 'm' : h.get('b') ? 'b' : guarda.ler('modo');
-  kM = h.get('m') || guarda.ler('m'); kB = h.get('b') || guarda.ler('b');
-  if (h.get('r')) { tela = 'recibo'; reciboId = h.get('r'); }
+(async function inicia() {
+  const bruto = location.hash.slice(1), h = new URLSearchParams(bruto), [cod, rec] = bruto.split('/');
+  let m = h.get('m'), b = h.get('b');
+  if (/^([a-z2-9]{8}|[a-z2-9]{10})$/.test(cod)) {
+    const qual = cod.length === 8 ? 'b' : 'm'; let k = guarda.ler('cod.' + cod);
+    if (!k) {
+      modo = qual; desenha();
+      try { const { doc } = await baixa(); k = (await abre(doc.k[qual], await deCodigo(cod))).k; guarda.por('cod.' + cod, k); }
+      catch (e) { estado.msg = e instanceof Falha ? e.message : 'Este link não vale mais. Peça o novo link ao Mantra.'; A.sinc = () => location.reload(); desenha(); return; }
+    }
+    qual === 'b' ? b = k : m = k;
+  }
+  if (m) { if (guarda.ler('m') !== m) { guarda.por('dados', null); guarda.por('sujo', null); } guarda.por('m', m); guarda.por('modo', 'm'); }
+  else if (b) { if (guarda.ler('b') !== b) guarda.por('cacheB', null); guarda.por('b', b); guarda.por('modo', 'b'); }
+  modo = m ? 'm' : b ? 'b' : guarda.ler('modo');
+  kM = m || guarda.ler('m'); kB = b || guarda.ler('b');
+  if (h.get('r') || rec) { tela = 'recibo'; reciboId = h.get('r') || rec; }
   try { S = JSON.parse(guarda.ler('dados') || 'null'); V = JSON.parse(guarda.ler('cacheB') || 'null'); } catch { S = V = null; }
   estado.sujo = !!guarda.ler('sujo');
   desenha(); if (modo) sincroniza();
